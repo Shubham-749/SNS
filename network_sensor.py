@@ -1,17 +1,9 @@
-"""
-Network Sensor Module for the Multi-Source IDS.
 
-Captures and processes network-level information such as connection attempts,
-ports accessed, and traffic patterns. Uses socket-based simulation on localhost
-to generate flow-level metadata without requiring root privileges.
-"""
 
 import logging
 import socket
 import threading
-import time
 import json
-from datetime import datetime, timezone
 from queue import Queue
 from typing import Optional
 
@@ -22,20 +14,7 @@ logger = logging.getLogger("NetworkSensor")
 
 
 class NetworkSensor:
-    """
-    Network sensor that listens for incoming connections on a local port
-    and emits normalized events to the shared event queue.
-
-    It also exposes a method to accept externally-generated flow records
-    from the attack simulator.
-    """
-
     def __init__(self, event_queue: Queue, enabled_event: Optional[threading.Event] = None):
-        """
-        Args:
-            event_queue: Thread-safe queue to push normalized events
-            enabled_event: Threading event to signal sensor enabled/disabled state
-        """
         self.event_queue = event_queue
         self.enabled = enabled_event or threading.Event()
         self.enabled.set()  # Sensor is enabled by default
@@ -46,18 +25,13 @@ class NetworkSensor:
         self._lock = threading.Lock()
 
     def start(self):
-        """Start the network sensor listener in a background thread."""
         self._running = True
         self._thread = threading.Thread(target=self._listen, daemon=True,
                                          name="NetworkSensor-Listener")
         self._thread.start()
-        logger.info(
-            "Network sensor started on %s:%d",
-            config.IDS_HOST, config.NETWORK_SENSOR_PORT,
-        )
+        logger.info("Network sensor started on %s:%d",config.IDS_HOST, config.NETWORK_SENSOR_PORT,)
 
     def stop(self):
-        """Gracefully stop the network sensor."""
         self._running = False
         if self._server_socket:
             try:
@@ -69,10 +43,6 @@ class NetworkSensor:
         logger.info("Network sensor stopped")
 
     def _listen(self):
-        """
-        Main listener loop. Accepts TCP connections and generates
-        flow-level events.
-        """
         try:
             self._server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self._server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -105,10 +75,6 @@ class NetworkSensor:
             ).start()
 
     def _handle_connection(self, conn: socket.socket, addr: tuple):
-        """
-        Handle an incoming connection: read any data sent,
-        extract flow metadata, and emit an event.
-        """
         src_ip, src_port = addr
         try:
             conn.settimeout(2.0)
@@ -155,10 +121,6 @@ class NetworkSensor:
                 pass
 
     def _process_flow_record(self, payload: dict, src_ip: str, src_port: int):
-        """
-        Process a flow record sent by the attack simulator.
-        Converts it to a normalized event.
-        """
         flow_type = payload.get("flow_type", config.EVENT_CONNECTION)
         details = payload.get("details", {})
         details.setdefault("src_ip", str(src_ip))
@@ -187,27 +149,20 @@ class NetworkSensor:
                 self._flow_records = self._flow_records[-1000:]
 
     def inject_event(self, event: dict):
-        """
-        Directly inject a pre-formed event into the sensor queue.
-        Used by the attack simulator for direct event injection.
-        """
         if not self.enabled.is_set():
-            logger.debug("Network sensor disabled; dropping injected event")
+            logger.debug("Network sensor disabled, dropping injected event")
             return
         event_schema.validate_event(event)
         self.event_queue.put(event)
 
     def get_flow_records(self) -> list:
-        """Return a copy of recent flow records (for replay detection)."""
         with self._lock:
             return list(self._flow_records)
 
     def disable(self):
-        """Disable the sensor (simulate sensor failure)."""
         self.enabled.clear()
         logger.warning("Network sensor DISABLED (simulating failure)")
 
     def enable(self):
-        """Re-enable the sensor."""
         self.enabled.set()
         logger.info("Network sensor re-enabled")

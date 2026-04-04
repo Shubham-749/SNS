@@ -1,15 +1,7 @@
-"""
-Correlation Engine for the Multi-Source IDS.
-
-Combines events from multiple sources using a sliding time-window mechanism
-and evaluates detection rules. Implements 7 rule-based detectors.
-"""
-
 import logging
 import threading
-import time
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from queue import Queue, Empty
 
 import config
@@ -20,21 +12,8 @@ logger = logging.getLogger("CorrelationEngine")
 
 
 class CorrelationEngine:
-    """
-    Correlation engine that:
-    1. Collects events from all sensors via a shared queue
-    2. Groups events by source IP in a sliding time window
-    3. Runs 7+ rule-based detectors against correlated events
-    4. Uses anomaly detector for statistical deviation
-    5. Emits alerts with multi-source evidence tracking
-    """
 
     def __init__(self, event_queue: Queue, alert_queue: Queue):
-        """
-        Args:
-            event_queue: Shared queue from which sensors push events
-            alert_queue: Queue to push generated alerts to the alert manager
-        """
         self.event_queue = event_queue
         self.alert_queue = alert_queue
         self.anomaly_detector = AnomalyDetector()
@@ -58,23 +37,18 @@ class CorrelationEngine:
         self._event_rates = defaultdict(list)
 
     def start(self):
-        """Start the correlation engine in a background thread."""
         self._running = True
-        self._thread = threading.Thread(
-            target=self._process_loop, daemon=True, name="CorrelationEngine"
-        )
+        self._thread = threading.Thread(target=self._process_loop, daemon=True, name="CorrelationEngine")
         self._thread.start()
         logger.info("Correlation engine started")
 
     def stop(self):
-        """Gracefully stop the correlation engine."""
         self._running = False
         if self._thread:
             self._thread.join(timeout=3)
         logger.info("Correlation engine stopped")
 
     def _process_loop(self):
-        """Main processing loop: dequeue events and run rules."""
         while self._running:
             try:
                 event = self.event_queue.get(timeout=0.1)
@@ -87,10 +61,6 @@ class CorrelationEngine:
                 logger.error("Error processing event: %s", e)
 
     def _ingest_event(self, event: dict):
-        """
-        Ingest a single event: store it in the window,
-        update trackers, run all detection rules.
-        """
         ip = event_schema.get_event_ip(event)
         ts = event_schema.get_event_timestamp(event)
         event_type = event["event_type"]
@@ -118,7 +88,6 @@ class CorrelationEngine:
             self._rule_noise_injection(ip, ts)
 
     def _cleanup_window(self, ip: str, now: datetime):
-        """Remove events outside the largest sliding window."""
         cutoff = now - timedelta(seconds=config.SLOW_SCAN_WINDOW)
         self._event_window[ip] = [
             e for e in self._event_window[ip]
@@ -126,7 +95,6 @@ class CorrelationEngine:
         ]
 
     def _update_trackers(self, ip: str, event: dict, ts: datetime):
-        """Update specialized trackers based on event type."""
         event_type = event["event_type"]
         details = event.get("details", {})
 
@@ -180,12 +148,9 @@ class CorrelationEngine:
         # Track event rates for noise detection
         self._event_rates[ip].append(ts)
         rate_cutoff = ts - timedelta(seconds=60)
-        self._event_rates[ip] = [
-            t for t in self._event_rates[ip] if t > rate_cutoff
-        ]
+        self._event_rates[ip] = [t for t in self._event_rates[ip] if t > rate_cutoff]
 
     def _compute_flow_signature(self, event: dict) -> str:
-        """Compute a signature for a flow event for replay detection."""
         details = event.get("details", {})
         return (
             f"{details.get('dst_port', '')}|"
@@ -194,14 +159,8 @@ class CorrelationEngine:
             f"{details.get('data_preview', '')[:50]}"
         )
 
-    # ─── Rule-Based Detectors ────────────────────────────────────────────────
-
+    # Rule-Based Detectors
     def _rule_brute_force(self, ip: str, now: datetime):
-        """
-        Rule 1: Brute-force login detection.
-        Triggers when >= BRUTE_FORCE_THRESHOLD failed logins occur
-        within CORRELATION_WINDOW seconds from the same IP.
-        """
         cutoff = now - timedelta(seconds=config.CORRELATION_WINDOW)
         recent_failures = [
             entry for entry in self._login_tracker[ip]["failed"]
@@ -238,11 +197,6 @@ class CorrelationEngine:
             ]
 
     def _rule_port_scan_fast(self, ip: str, now: datetime):
-        """
-        Rule 2: Fast port scan detection.
-        Triggers when >= FAST_SCAN_PORT_THRESHOLD distinct ports are
-        accessed within FAST_SCAN_WINDOW seconds.
-        """
         cutoff = now - timedelta(seconds=config.FAST_SCAN_WINDOW)
         recent_events = [
             e for e in self._event_window[ip]
@@ -283,11 +237,6 @@ class CorrelationEngine:
             self._port_scans[ip]["ports"].clear()
 
     def _rule_port_scan_slow(self, ip: str, now: datetime):
-        """
-        Rule 3: Slow port scan detection.
-        Triggers when >= SLOW_SCAN_PORT_THRESHOLD distinct ports are
-        accessed within SLOW_SCAN_WINDOW seconds.
-        """
         cutoff = now - timedelta(seconds=config.SLOW_SCAN_WINDOW)
         recent_events = [
             e for e in self._event_window[ip]
@@ -325,12 +274,6 @@ class CorrelationEngine:
             logger.info("Slow port scan alert for %s (severity=%s)", ip, severity)
 
     def _rule_login_after_scan(self, ip: str, now: datetime):
-        """
-        Rule 4: Login after port scan (multi-source correlation).
-        Triggers when a successful login is detected within
-        LOGIN_AFTER_SCAN_WINDOW seconds after a port scan was observed
-        on the network sensor.
-        """
         cutoff = now - timedelta(seconds=config.LOGIN_AFTER_SCAN_WINDOW)
 
         # Check for recent port scan evidence (network source)
@@ -389,11 +332,6 @@ class CorrelationEngine:
             ]
 
     def _rule_privilege_escalation(self, ip: str, now: datetime):
-        """
-        Rule 5: Privilege escalation after failed logins (multi-source).
-        Triggers when a privileged process execution is detected after
-        multiple failed login attempts.
-        """
         cutoff = now - timedelta(seconds=config.LOGIN_AFTER_SCAN_WINDOW)
 
         # Check for recent failed logins (host source)
@@ -437,15 +375,9 @@ class CorrelationEngine:
                 score=score,
             )
             self.alert_queue.put(alert)
-            logger.info(
-                "Privilege escalation alert for %s (severity=%s)", ip, severity
-            )
+            logger.info("Privilege escalation alert for %s (severity=%s)", ip, severity)
 
     def _rule_replay_attack(self, ip: str, now: datetime):
-        """
-        Rule 6: Replay attack detection.
-        Detects near-duplicate traffic patterns with slight timing variation.
-        """
         cutoff = now - timedelta(seconds=config.CORRELATION_WINDOW)
         records = [
             r for r in self._flow_history.get(ip, [])
@@ -500,10 +432,6 @@ class CorrelationEngine:
             ]
 
     def _rule_noise_injection(self, ip: str, now: datetime):
-        """
-        Rule 7: Noise injection detection.
-        Flags abnormally high event rates with low information content.
-        """
         cutoff = now - timedelta(seconds=60)
         recent_rate = len([
             t for t in self._event_rates.get(ip, [])
@@ -511,7 +439,7 @@ class CorrelationEngine:
         ])
 
         if recent_rate >= config.NOISE_RATE_THRESHOLD:
-            # Check if events are low-information (mostly connections with no data)
+            # Check if events are low-information
             recent_events = [
                 e for e in self._event_window[ip]
                 if event_schema.get_event_timestamp(e) > cutoff
@@ -554,10 +482,8 @@ class CorrelationEngine:
                     if t <= cutoff
                 ]
 
-    # ─── Helper Methods ──────────────────────────────────────────────────────
-
+    # Helper Methods
     def _get_sources_in_window(self, ip: str, cutoff: datetime) -> set:
-        """Get the set of distinct event sources for an IP since cutoff."""
         return {
             e["source"]
             for e in self._event_window.get(ip, [])
@@ -565,10 +491,6 @@ class CorrelationEngine:
         }
 
     def _score_to_severity(self, score: float, source_count: int) -> str:
-        """
-        Convert an evidence score to a severity level.
-        Enforces: single-source → max High.
-        """
         # Determine severity from score
         severity = config.SEVERITY_INFO
         for sev, threshold in sorted(
@@ -587,7 +509,6 @@ class CorrelationEngine:
         return severity
 
     def _emit_anomaly_alert(self, ip: str, anomaly: dict, event: dict):
-        """Emit an alert from the anomaly detector."""
         score = abs(anomaly["z_score"]) * config.EVIDENCE_WEIGHTS["anomaly_zscore"]
         sources = {event["source"]}
         source_count = len(sources)
@@ -608,7 +529,6 @@ class CorrelationEngine:
         self.alert_queue.put(alert)
 
     def reset(self):
-        """Reset all internal state."""
         with self._lock:
             self._event_window.clear()
             self._port_scans.clear()

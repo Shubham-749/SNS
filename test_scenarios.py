@@ -1,35 +1,8 @@
-"""
-Structured Test Runner for the Multi-Source IDS.
-
-Each test follows the 5-step experiment workflow from Section 5.4:
-  Step 1: Start all IDS components
-  Step 2: Generate benign traffic to establish a baseline
-  Step 3: Execute a specific attack scenario
-  Step 4: Observe alerts and system behavior
-  Step 5: Record metrics and analyze results
-
-Tests cover all 5 attack scenarios from Section 8:
-  1. Brute-force login attempts
-  2. Port scanning
-  3. Noise injection
-  4. Replay attacks
-  5. Sensor failure simulation
-
-Plus additional constraint and correctness tests:
-  - Single-source cannot produce Critical alerts (Section 3)
-  - Multi-source correlation produces Critical alerts (Section 3)
-  - Alert deduplication and cooldown logic (Section 4)
-  - Benign baseline produces no high-severity alerts
-  - Event schema validation
-"""
-
 import logging
 import sys
 import time
-import json
-from queue import Queue
-
 import config
+from queue import Queue
 from network_sensor import NetworkSensor
 from host_sensor import HostSensor
 from correlation_engine import CorrelationEngine
@@ -37,8 +10,7 @@ from alert_manager import AlertManager
 from attack_simulator import AttackSimulator
 from metrics import MetricsCollector
 
-# ─── Logging Setup ───────────────────────────────────────────────────────────
-
+# Logging Setup
 logging.basicConfig(
     level=logging.INFO,
     format=config.LOG_FORMAT,
@@ -48,38 +20,22 @@ logger = logging.getLogger("TestRunner")
 
 
 class TestResult:
-    """Container for a single test result."""
-
     def __init__(self, name: str, passed: bool, details: str = ""):
         self.name = name
         self.passed = passed
         self.details = details
 
     def __str__(self):
-        status = "✅ PASS" if self.passed else "❌ FAIL"
+        status = "PASS" if self.passed else "FAIL"
         return f"  {status}  {self.name}" + (f" — {self.details}" if self.details else "")
 
 
 class IDSTestRunner:
-    """
-    Test runner for the Multi-Source IDS.
-
-    Each test follows the 5-step experiment workflow (Section 5.4):
-      Step 1: Start all IDS components
-      Step 2: Generate benign traffic to establish a baseline
-      Step 3: Execute a specific attack scenario
-      Step 4: Observe alerts and system behavior
-      Step 5: Record metrics and analyze results
-
-    Tests are isolated — a fresh IDS instance is created for each one.
-    """
-
     def __init__(self):
         self.results = []
         self.total_metrics = []
 
     def _create_ids(self):
-        """Create a fresh, isolated IDS stack for a test experiment."""
         event_queue = Queue()
         alert_queue = Queue()
 
@@ -102,7 +58,6 @@ class IDSTestRunner:
         }
 
     def _step1_start(self, ids: dict):
-        """Step 1: Start all IDS components."""
         ids["metrics"].start_resource_monitoring()
         ids["network_sensor"].start()
         ids["host_sensor"].start()
@@ -110,12 +65,10 @@ class IDSTestRunner:
         ids["alert_manager"].start()
 
     def _step2_baseline(self, ids: dict, duration: float = 1.5, rate: float = 4.0):
-        """Step 2: Generate benign traffic to establish a baseline."""
         ids["attack_simulator"].generate_benign_baseline(duration=duration, rate=rate)
         time.sleep(0.3)
 
     def _step4_observe(self, ids: dict, timeout: float = 3.0) -> list:
-        """Step 4: Wait for processing, then observe alerts."""
         start = time.time()
         while time.time() - start < timeout:
             if ids["event_queue"].empty() and ids["alert_queue"].empty():
@@ -126,7 +79,6 @@ class IDSTestRunner:
         return ids["alert_manager"].get_alerts()
 
     def _step5_metrics(self, ids: dict, ground_truth: list = None) -> dict:
-        """Step 5: Record metrics and analyze results."""
         ids["metrics"].stop_resource_monitoring()
         alerts = ids["alert_manager"].get_alerts()
         ids["metrics"].set_actual_alerts(alerts)
@@ -135,26 +87,15 @@ class IDSTestRunner:
         return ids["metrics"].compute_metrics()
 
     def _stop(self, ids: dict):
-        """Stop all IDS components and clean up."""
         ids["alert_manager"].stop()
         ids["correlation_engine"].stop()
         ids["host_sensor"].stop()
         ids["network_sensor"].stop()
 
-    # ═══════════════════════════════════════════════════════════════════════
-    # SECTION 8 ATTACK SCENARIO TESTS
-    # Each test follows the complete 5-step experiment workflow.
-    # ═══════════════════════════════════════════════════════════════════════
-
-    # ─── Scenario 1: Brute-Force Login Attempts (Section 8) ──────────────
+    # ATTACK SCENARIO TESTS
+    # Scenario 1: Brute-Force Login Attempts
 
     def test_scenario1_brute_force(self):
-        """
-        Section 8 — Scenario 1: Brute-force login attempts.
-
-        Experiment: Rapid failed SSH logins from a single attacker IP.
-        Expected: brute_force_login alert is raised with appropriate severity.
-        """
         logger.info("\n" + "─" * 50)
         logger.info("EXPERIMENT: Scenario 1 — Brute-Force Login Attempts")
         logger.info("─" * 50)
@@ -204,15 +145,9 @@ class IDSTestRunner:
         finally:
             self._stop(ids)
 
-    # ─── Scenario 2: Port Scanning (Section 8) ──────────────────────────
+    # Scenario 2: Port Scanning 
 
     def test_scenario2_port_scan(self):
-        """
-        Section 8 — Scenario 2: Port scanning.
-
-        Experiment: Fast scan of 20 ports from a single attacker IP.
-        Expected: port_scan_fast alert is raised.
-        """
         logger.info("\n" + "─" * 50)
         logger.info("EXPERIMENT: Scenario 2 — Port Scanning")
         logger.info("─" * 50)
@@ -242,21 +177,15 @@ class IDSTestRunner:
             # Step 5
             m = self._step5_metrics(ids, ground_truth=[
                 {"rule_name": "port_scan_fast", "source_ip": "10.0.0.101", "should_fire": True},
+                {"rule_name": "port_scan_slow", "source_ip": "10.0.0.101", "should_fire": True},
             ])
             self.total_metrics.append(("Scenario 2: Port Scan", m))
 
         finally:
             self._stop(ids)
 
-    # ─── Scenario 3: Noise Injection (Section 8) ─────────────────────────
-
+    # Scenario 3: Noise Injection 
     def test_scenario3_noise_injection(self):
-        """
-        Section 8 — Scenario 3: Noise injection.
-
-        Experiment: 100 low-information events flooded from attacker IP.
-        Expected: noise_injection and/or port_scan alerts raised.
-        """
         logger.info("\n" + "─" * 50)
         logger.info("EXPERIMENT: Scenario 3 — Noise Injection")
         logger.info("─" * 50)
@@ -282,21 +211,18 @@ class IDSTestRunner:
             self.results.append(TestResult("Scenario 3: Noise injection detected", passed, details))
 
             # Step 5
-            m = self._step5_metrics(ids)
+            m = self._step5_metrics(ids, ground_truth=[
+                {"rule_name": "noise_injection", "source_ip": "10.0.0.102", "should_fire": True},
+                {"rule_name": "port_scan_fast",  "source_ip": "10.0.0.102", "should_fire": True},
+            ])
             self.total_metrics.append(("Scenario 3: Noise Injection", m))
 
         finally:
             self._stop(ids)
 
-    # ─── Scenario 4: Replay Attack (Section 8) ──────────────────────────
+    # Scenario 4: Replay Attack
 
     def test_scenario4_replay_attack(self):
-        """
-        Section 8 — Scenario 4: Replay attacks.
-
-        Experiment: 5 replays of captured benign traffic patterns.
-        Expected: replay_attack alert raised.
-        """
         logger.info("\n" + "─" * 50)
         logger.info("EXPERIMENT: Scenario 4 — Replay Attack")
         logger.info("─" * 50)
@@ -322,25 +248,17 @@ class IDSTestRunner:
             self.results.append(TestResult("Scenario 4: Replay attack detected", passed, details))
 
             # Step 5
-            m = self._step5_metrics(ids)
+            m = self._step5_metrics(ids, ground_truth=[
+                {"rule_name": "replay_attack", "source_ip": "10.0.0.100", "should_fire": True},
+            ])
             self.total_metrics.append(("Scenario 4: Replay Attack", m))
 
         finally:
             self._stop(ids)
 
-    # ─── Scenario 5: Sensor Failure Simulation (Section 8) ──────────────
+    # Scenario 5: Sensor Failure Simulation 
 
     def test_scenario5_sensor_failure(self):
-        """
-        Section 8 — Scenario 5: Sensor failure simulation.
-
-        Experiment: Network sensor disabled, brute-force attack via host only.
-        Expected:
-          - System remains functional with one sensor disabled
-          - Alerts still generated from remaining sensor
-          - NO Critical alerts (single-source only during failure)
-          - Sensor recovers after disabled period
-        """
         logger.info("\n" + "─" * 50)
         logger.info("EXPERIMENT: Scenario 5 — Sensor Failure Simulation")
         logger.info("─" * 50)
@@ -384,25 +302,17 @@ class IDSTestRunner:
             ))
 
             # Step 5
-            m = self._step5_metrics(ids)
+            m = self._step5_metrics(ids, ground_truth=[
+                {"rule_name": "brute_force_login", "source_ip": "10.0.0.100", "should_fire": True},
+            ])
             self.total_metrics.append(("Scenario 5: Sensor Failure", m))
 
         finally:
             self._stop(ids)
 
-    # ═══════════════════════════════════════════════════════════════════════
-    # SECTION 3 CONSTRAINT TESTS (Core Security Requirement)
-    # ═══════════════════════════════════════════════════════════════════════
-
+    # CONSTRAINT TESTS
+    
     def test_constraint_single_source_no_critical(self):
-        """
-        Section 3 — Core Security Requirement:
-        If only one sensor generates evidence, the alert severity must
-        not exceed High, even if the signal appears suspicious.
-
-        Experiment: Network-only port scan (no host events).
-        Expected: All alerts have severity <= High.
-        """
         logger.info("\n" + "─" * 50)
         logger.info("CONSTRAINT TEST: Single-Source Cannot Produce Critical")
         logger.info("─" * 50)
@@ -439,15 +349,6 @@ class IDSTestRunner:
             self._stop(ids)
 
     def test_constraint_multi_source_critical(self):
-        """
-        Section 3 — Core Security Requirement:
-        A Critical alert should only be raised when evidence from at least
-        two independent sources agrees within a given time window, OR a
-        strong multi-step attack pattern is detected.
-
-        Experiment: Multi-source attack (network scan + host login + escalation).
-        Expected: At least one alert with source_count >= 2 and High/Critical severity.
-        """
         logger.info("\n" + "─" * 50)
         logger.info("CONSTRAINT TEST: Multi-Source Correlation → Critical")
         logger.info("─" * 50)
@@ -488,27 +389,19 @@ class IDSTestRunner:
 
             # Step 5
             m = self._step5_metrics(ids, ground_truth=[
-                {"rule_name": "brute_force_login", "source_ip": "10.0.0.150", "should_fire": True},
-                {"rule_name": "port_scan_fast", "source_ip": "10.0.0.150", "should_fire": True},
-                {"rule_name": "login_after_scan", "source_ip": "10.0.0.150", "should_fire": True},
+                {"rule_name": "port_scan_fast",       "source_ip": "10.0.0.150", "should_fire": True},
+                {"rule_name": "brute_force_login",    "source_ip": "10.0.0.150", "should_fire": True},
+                {"rule_name": "login_after_scan",     "source_ip": "10.0.0.150", "should_fire": True},
                 {"rule_name": "privilege_escalation", "source_ip": "10.0.0.150", "should_fire": True},
+                {"rule_name": "anomaly_zscore",       "source_ip": "10.0.0.150", "should_fire": True},
             ])
             self.total_metrics.append(("Multi-Source Correlation", m))
 
         finally:
             self._stop(ids)
-
-    # ═══════════════════════════════════════════════════════════════════════
-    # SECTION 4 IMPLEMENTATION REQUIREMENT TESTS
-    # ═══════════════════════════════════════════════════════════════════════
-
+    
+    # IMPLEMENTATION TESTS
     def test_deduplication_cooldown(self):
-        """
-        Section 4 — Deduplication and cooldown logic.
-
-        Experiment: Same brute-force attack repeated twice in quick succession.
-        Expected: Second attack's alert is suppressed by cooldown.
-        """
         logger.info("\n" + "─" * 50)
         logger.info("IMPLEMENTATION TEST: Alert Deduplication + Cooldown")
         logger.info("─" * 50)
@@ -544,12 +437,6 @@ class IDSTestRunner:
             self._stop(ids)
 
     def test_benign_baseline_no_false_positives(self):
-        """
-        Test that benign traffic produces no High/Critical alerts (low FP rate).
-
-        Experiment: Only benign baseline traffic, no attacks.
-        Expected: Zero High/Critical alerts.
-        """
         logger.info("\n" + "─" * 50)
         logger.info("BASELINE TEST: Benign Traffic — Low False Positives")
         logger.info("─" * 50)
@@ -576,12 +463,6 @@ class IDSTestRunner:
             self._stop(ids)
 
     def test_event_schema_validation(self):
-        """
-        Section 4 — Unified JSON-based event schema enforcement.
-
-        Tests that the event schema correctly validates and rejects
-        malformed events.
-        """
         import event_schema as es
 
         logger.info("\n" + "─" * 50)
@@ -624,24 +505,12 @@ class IDSTestRunner:
             passed, f"severity={alert['severity']}"
         ))
 
-    # ═══════════════════════════════════════════════════════════════════════
     # TEST RUNNER
-    # ═══════════════════════════════════════════════════════════════════════
-
     def run_all(self):
-        """
-        Run all tests and print results.
-
-        Test order:
-        1. Schema validation tests
-        2. Benign baseline (false positive check)
-        3. All 5 attack scenarios from Section 8
-        4. Core security constraint tests (Section 3)
-        5. Implementation requirement tests (Section 4)
-        """
+       
         print("\n" + "=" * 70)
         print("  MULTI-SOURCE IDS — COMPLETE TEST SUITE")
-        print("  Following Section 5.4 experiment workflow per test")
+        print("  Following experiment workflow per test")
         print("=" * 70)
 
         all_tests = [
@@ -649,19 +518,19 @@ class IDSTestRunner:
             ("Schema Validation",                     self.test_event_schema_validation),
             ("Benign Baseline (FP check)",            self.test_benign_baseline_no_false_positives),
 
-            # Section 8 attack scenarios
-            ("Section 8.1: Brute-Force Login",        self.test_scenario1_brute_force),
-            ("Section 8.2: Port Scanning",            self.test_scenario2_port_scan),
-            ("Section 8.3: Noise Injection",          self.test_scenario3_noise_injection),
-            ("Section 8.4: Replay Attack",            self.test_scenario4_replay_attack),
-            ("Section 8.5: Sensor Failure",           self.test_scenario5_sensor_failure),
+            # attack scenarios
+            ("Brute-Force Login",        self.test_scenario1_brute_force),
+            ("Port Scanning",            self.test_scenario2_port_scan),
+            ("Noise Injection",          self.test_scenario3_noise_injection),
+            ("Replay Attack",            self.test_scenario4_replay_attack),
+            ("Sensor Failure",           self.test_scenario5_sensor_failure),
 
-            # Section 3 constraints
-            ("Section 3: Single-Source ≠ Critical",   self.test_constraint_single_source_no_critical),
-            ("Section 3: Multi-Source → Critical",    self.test_constraint_multi_source_critical),
+            # constraints
+            ("Single-Source != Critical",   self.test_constraint_single_source_no_critical),
+            ("Multi-Source -> Critical",    self.test_constraint_multi_source_critical),
 
-            # Section 4 implementation
-            ("Section 4: Deduplication + Cooldown",   self.test_deduplication_cooldown),
+            # implementation
+            ("Deduplication + Cooldown",   self.test_deduplication_cooldown),
         ]
 
         for test_name, test_fn in all_tests:
@@ -679,7 +548,6 @@ class IDSTestRunner:
         return all(r.passed for r in self.results)
 
     def _print_results(self):
-        """Print test results summary."""
         print("\n" + "=" * 70)
         print("  TEST RESULTS")
         print("=" * 70)
@@ -694,22 +562,21 @@ class IDSTestRunner:
         print(f"  {passed}/{total} tests passed")
 
         if passed == total:
-            print("  🎉 ALL TESTS PASSED!")
+            print("   ALL TESTS PASSED!")
         else:
             failed = [r for r in self.results if not r.passed]
-            print(f"  ⚠️  {len(failed)} test(s) failed:")
+            print(f"     {len(failed)} test(s) failed:")
             for r in failed:
                 print(f"    - {r.name}: {r.details}")
 
         print("=" * 70 + "\n")
 
     def _print_metrics(self):
-        """Print per-scenario metrics."""
         if not self.total_metrics:
             return
 
         print("=" * 70)
-        print("  EVALUATION METRICS (Section 9)")
+        print("  EVALUATION METRICS ")
         print("=" * 70)
 
         for name, m in self.total_metrics:
@@ -717,7 +584,7 @@ class IDSTestRunner:
             lat = m.get("latency", {})
             res = m.get("resources", {})
             summary = m.get("alert_summary", {})
-            print(f"\n  📊 {name}")
+            print(f"\n    {name}")
             print(f"     Precision:  {det.get('precision', 0):.4f}")
             print(f"     Recall:     {det.get('recall', 0):.4f}")
             print(f"     F1-Score:   {det.get('f1_score', 0):.4f}")

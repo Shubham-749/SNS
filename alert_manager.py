@@ -1,37 +1,18 @@
-"""
-Alert Manager for the Multi-Source IDS.
-
-Generates alerts, assigns severity levels, enforces deduplication
-and cooldown logic, and maintains an alert log for metrics.
-"""
-
 import logging
 import threading
-import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from queue import Queue, Empty
 
 import config
-import event_schema
 
 logger = logging.getLogger("AlertManager")
 
 
 class AlertManager:
-    """
-    Alert manager that:
-    1. Receives alerts from the correlation engine
-    2. Enforces severity constraints (single-source → max High)
-    3. Deduplicates alerts per (source_ip, rule_name) with cooldown
-    4. Logs all alerts for metrics computation
-    """
 
     def __init__(self, alert_queue: Queue):
-        """
-        Args:
-            alert_queue: Queue from which alerts are received
-        """
+        
         self.alert_queue = alert_queue
         self._running = False
         self._thread = None
@@ -50,7 +31,7 @@ class AlertManager:
         self._callbacks = []
 
     def start(self):
-        """Start the alert manager in a background thread."""
+
         self._running = True
         self._thread = threading.Thread(
             target=self._process_loop, daemon=True, name="AlertManager"
@@ -59,23 +40,15 @@ class AlertManager:
         logger.info("Alert manager started")
 
     def stop(self):
-        """Gracefully stop the alert manager."""
         self._running = False
         if self._thread:
             self._thread.join(timeout=3)
         logger.info("Alert manager stopped")
 
     def register_callback(self, callback):
-        """
-        Register a callback function that is invoked for each alert.
-
-        Args:
-            callback: Function that takes an alert dict as its argument
-        """
         self._callbacks.append(callback)
 
     def _process_loop(self):
-        """Main processing loop: dequeue and process alerts."""
         while self._running:
             try:
                 alert = self.alert_queue.get(timeout=0.1)
@@ -88,15 +61,12 @@ class AlertManager:
                 logger.error("Error processing alert: %s", e)
 
     def _process_alert(self, alert: dict):
-        """
-        Process a single alert: enforce constraints, deduplicate, log.
-        """
         source_ip = alert.get("source_ip", "unknown")
         rule_name = alert.get("rule_name", "unknown")
         severity = alert.get("severity", config.SEVERITY_INFO)
         source_count = alert.get("source_count", 1)
 
-        # ── Enforce single-source severity cap ───────────────────────────
+        # Enforce single-source severity cap
         if source_count < 2 and severity == config.SEVERITY_CRITICAL:
             old_severity = severity
             severity = config.SEVERITY_HIGH
@@ -106,7 +76,7 @@ class AlertManager:
                 old_severity, severity, source_ip, rule_name,
             )
 
-        # ── Deduplication / cooldown ─────────────────────────────────────
+        # Deduplication / cooldown 
         dedup_key = (source_ip, rule_name)
         now = datetime.now(timezone.utc)
 
@@ -146,7 +116,6 @@ class AlertManager:
                 logger.error("Alert callback error: %s", e)
 
     def _log_alert(self, alert: dict):
-        """Pretty-print an alert to the logger."""
         severity = alert["severity"]
         rule = alert["rule_name"]
         ip = alert["source_ip"]
@@ -165,32 +134,27 @@ class AlertManager:
             log_fn = logger.info
 
         log_fn(
-            "🚨 ALERT [%s] %s | IP: %s | Score: %.1f | Sources: %d | %s",
+            "ALERT [%s] %s | IP: %s | Score: %.1f | Sources: %d | %s",
             severity, rule, ip, score, src_count, desc,
         )
 
     def get_alerts(self) -> list:
-        """Return a copy of all processed alerts."""
         with self._lock:
             return list(self._alert_log)
 
     def get_alerts_by_severity(self, severity: str) -> list:
-        """Return alerts filtered by severity."""
         with self._lock:
             return [a for a in self._alert_log if a["severity"] == severity]
 
     def get_alerts_by_rule(self, rule_name: str) -> list:
-        """Return alerts filtered by rule name."""
         with self._lock:
             return [a for a in self._alert_log if a["rule_name"] == rule_name]
 
     def get_stats(self) -> dict:
-        """Return alert statistics."""
         with self._lock:
             return dict(self._stats)
 
     def reset(self):
-        """Reset all alert state."""
         with self._lock:
             self._alert_log.clear()
             self._dedup_tracker.clear()
@@ -198,7 +162,6 @@ class AlertManager:
         logger.info("Alert manager state reset")
 
     def print_summary(self):
-        """Print a summary of all alerts."""
         with self._lock:
             total = len(self._alert_log)
             if total == 0:

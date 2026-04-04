@@ -1,31 +1,8 @@
-"""
-Attack Simulator for the Multi-Source IDS.
-
-Generates both benign and malicious activity for testing.
-Implements the 5 attack scenarios required by the assignment:
-  1. Brute-force login attempts
-  2. Port scanning
-  3. Noise injection
-  4. Replay attacks
-  5. Sensor failure simulation
-
-Traffic generation methods (Section 5):
-- Socket-based client-server programs on localhost (127.0.0.1)
-- Synthetic host log generation via the host sensor API
-- Flow-level metadata extraction (src/dst IP, ports, protocol, packet count, timestamps)
-
-Each scenario is self-contained, reproducible via a fixed random seed,
-and generates traffic on localhost as specified in Section 5.1.
-"""
-
 import logging
 import random
 import socket
 import json
 import time
-import threading
-from datetime import datetime, timezone
-
 import config
 import event_schema
 
@@ -33,28 +10,8 @@ logger = logging.getLogger("AttackSimulator")
 
 
 class AttackSimulator:
-    """
-    Generates synthetic network and host events for IDS testing.
-
-    Network traffic is generated in two ways:
-    1. Socket-based: Real TCP connections to the network sensor on localhost
-       (Section 5.1 — socket-based client-server programs).
-    2. Direct injection: Pre-formed events injected into sensor queues
-       (for scenarios requiring simulated source IPs other than 127.0.0.1).
-
-    Host logs are synthetic (Section 5.3) — generated via the host sensor API
-    representing failed logins, successful logins, and process executions.
-
-    Each scenario is reproducible via a fixed random seed.
-    """
 
     def __init__(self, network_sensor, host_sensor, seed: int = 42):
-        """
-        Args:
-            network_sensor: NetworkSensor instance
-            host_sensor: HostSensor instance
-            seed: Random seed for reproducibility
-        """
         self.network_sensor = network_sensor
         self.host_sensor = host_sensor
         self.rng = random.Random(seed)
@@ -63,20 +20,9 @@ class AttackSimulator:
         self._usernames = ["admin", "root", "user1", "deploy", "backup"]
         self._benign_users = ["alice", "bob", "charlie"]
 
-    # ─── Socket-based Network Traffic (Section 5.1) ──────────────────────
+    # Socket-based Network Traffic
 
     def _send_socket_flow(self, dst_port: int, payload: dict):
-        """
-        Send a flow record to the network sensor via a real TCP socket
-        connection on localhost (127.0.0.1).
-
-        This demonstrates socket-based client-server network traffic
-        generation as described in Section 5.1.
-
-        Args:
-            dst_port: Destination port on the network sensor
-            payload: JSON-serializable flow record to send
-        """
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(2.0)
@@ -90,23 +36,6 @@ class AttackSimulator:
     def _inject_network_event(self, ip: str, dst_port: int, protocol: str = "TCP",
                                bytes_received: int = 0, data_preview: str = "",
                                event_type: str = None):
-        """
-        Generate a network event representing a connection observed on the wire.
-
-        For simulated attacker IPs (which can't produce real socket connections
-        from that IP), we inject the event directly into the network sensor queue.
-
-        The event contains flow-level metadata as required by Section 5.2:
-        source/destination IPs, ports, protocol type, packet counts, and timestamps.
-
-        Args:
-            ip: Source IP address
-            dst_port: Destination port
-            protocol: Protocol (TCP/UDP)
-            bytes_received: Number of bytes in the flow
-            data_preview: Partial payload preview
-            event_type: Event type override
-        """
         etype = event_type or config.EVENT_CONNECTION
         event = event_schema.create_event(
             source=config.SOURCE_NETWORK,
@@ -124,28 +53,9 @@ class AttackSimulator:
         )
         self.network_sensor.inject_event(event)
 
-    # ─── Step 2: Benign Baseline Traffic (Section 5.4 — Step 2) ──────────
-
+    # Step 2: Benign Baseline Traffic
     def generate_benign_baseline(self, duration: float = 3.0, rate: float = 5.0):
-        """
-        Generate benign network and host activity to establish a baseline.
-        This is Step 2 of the experiment workflow (Section 5.4).
-
-        Produces a mix of:
-        - Normal HTTP/HTTPS web requests (network)
-        - Successful user logins with occasional typos (host)
-        - Normal process executions (host)
-        - DNS queries (network)
-
-        Also sends some real socket-based connections to the network sensor
-        to demonstrate localhost traffic (Section 5.1).
-
-        Args:
-            duration: Duration in seconds to generate traffic
-            rate: Events per second
-        """
-        logger.info("  [Step 2] Generating benign baseline traffic (%.1fs, %.1f events/s)...",
-                     duration, rate)
+        logger.info("  [Step 2] Generating benign baseline traffic (%.1fs, %.1f events/s)...",duration, rate)
         start = time.time()
         socket_count = 0
 
@@ -173,13 +83,13 @@ class AttackSimulator:
                     socket_count += 1
 
             elif action == "login":
-                # Normal login — host log (Section 5.3)
+                # Normal login — host log
                 user = self.rng.choice(self._benign_users)
                 success = self.rng.random() > 0.05  # 95% success rate
                 self.host_sensor.record_login_attempt(ip, user, success)
 
             elif action == "process":
-                # Normal process execution — host log (Section 5.3)
+                # Normal process execution — host log
                 user = self.rng.choice(self._benign_users)
                 proc = self.rng.choice(["bash", "python3", "vim", "ls", "cat", "grep"])
                 self.host_sensor.record_process_exec(ip, user, proc)
@@ -204,38 +114,11 @@ class AttackSimulator:
 
         logger.info("  [Step 2] Benign baseline complete (%d events)", int(duration * rate))
 
-    # ═══════════════════════════════════════════════════════════════════════
-    # ATTACK SCENARIOS (Section 8)
-    #
-    # Each scenario below implements one of the 5 required attack types.
-    # Each is self-contained, reproducible, and clearly documented.
-    # ═══════════════════════════════════════════════════════════════════════
-
-    # ─── Scenario 1: Brute-Force Login Attempts (Section 8) ──────────────
+    # ATTACK SCENARIOS
+    
+    # Scenario 1: Brute-Force Login Attempts
 
     def scenario_brute_force(self, attacker_ip: str = None, attempts: int = 15):
-        """
-        Scenario 1: Brute-force login attack.
-
-        Attack description:
-            The adversary performs rapid SSH brute-force login attempts
-            from a single IP, trying multiple usernames with rapid succession.
-            After exhausting attempts, one final successful login occurs.
-
-        Observable signals:
-            - Network: Multiple TCP connections to port 22 (SSH) in rapid succession
-            - Host: Corresponding failed login attempts in the authentication log
-            - Host: One successful login at the end of the attack
-
-        Expected IDS response:
-            - brute_force_login alert when failed logins >= threshold (5) in 60s
-            - Multi-source alert (network + host) with severity High or Critical
-            - login_after_scan alert if port scan preceded this attack
-
-        Args:
-            attacker_ip: Source IP for the attack (default: 10.0.0.100)
-            attempts: Number of failed login attempts to generate
-        """
         ip = attacker_ip or self._attacker_ips[0]
         logger.info("  [Step 3] Executing attack: Brute-force login from %s (%d attempts)", ip, attempts)
 
@@ -247,7 +130,7 @@ class AttackSimulator:
                 data_preview="SSH-2.0-OpenSSH_8.9",
             )
 
-            # Host sensor: failed login attempt (synthetic log, Section 5.3)
+            # Host sensor: failed login attempt (synthetic log)
             username = self.rng.choice(self._usernames)
             self.host_sensor.record_login_attempt(ip, username, success=False)
             time.sleep(0.05)  # ~20 attempts/sec
@@ -258,36 +141,11 @@ class AttackSimulator:
 
         logger.info("  [Step 3] Brute-force attack complete: %d failed + 1 success", attempts)
 
-    # ─── Scenario 2: Port Scanning (Section 8) ───────────────────────────
+    # Scenario 2: Port Scanning
 
-    def scenario_port_scan(self, attacker_ip: str = None,
-                           scan_type: str = "fast", num_ports: int = 20):
-        """
-        Scenario 2: Port scanning attack.
-
-        Attack description:
-            The adversary probes multiple ports on the target to discover
-            running services. Two variants are supported:
-            - Fast scan: ~50 ports/sec (like nmap default)
-            - Slow scan: 1 port every 2 seconds (stealthy evasion)
-
-        Observable signals:
-            - Network: TCP SYN connections to many distinct ports
-            - Each flow has 0 bytes received (probing, no data exchange)
-
-        Expected IDS response:
-            - port_scan_fast alert when >=10 distinct ports in 30s
-            - port_scan_slow alert when >=15 distinct ports in 300s
-            - Severity capped at High (network-only = single source)
-
-        Args:
-            attacker_ip: Source IP (default: 10.0.0.101)
-            scan_type: "fast" (rapid) or "slow" (stealthy)
-            num_ports: Number of distinct ports to probe
-        """
+    def scenario_port_scan(self, attacker_ip: str = None, scan_type: str = "fast", num_ports: int = 20):
         ip = attacker_ip or self._attacker_ips[1]
-        logger.info("  [Step 3] Executing attack: %s port scan from %s (%d ports)",
-                     scan_type, ip, num_ports)
+        logger.info("  [Step 3] Executing attack: %s port scan from %s (%d ports)", scan_type, ip, num_ports)
 
         # Select random ports to scan
         ports = self.rng.sample(range(1, 65535), min(num_ports, 100))
@@ -315,32 +173,9 @@ class AttackSimulator:
 
         logger.info("  [Step 3] Port scan complete: %d ports probed (%s mode)", len(ports), scan_type)
 
-    # ─── Scenario 3: Noise Injection (Section 8) ─────────────────────────
+    # Scenario 3: Noise Injection
 
     def scenario_noise_injection(self, attacker_ip: str = None, num_events: int = 100):
-        """
-        Scenario 3: Noise injection attack.
-
-        Attack description:
-            The adversary floods the IDS with high-volume, low-information
-            events to overwhelm the system and hide real malicious activity.
-            Events have random ports, zero payload bytes, and empty content.
-            Some random host-level noise is also generated.
-
-        Observable signals:
-            - Network: High event rate (>50 events/min) from one IP
-            - Network: >70% of events have zero bytes (low information)
-            - Host: Random process executions from unknown users
-
-        Expected IDS response:
-            - noise_injection alert when event rate exceeds threshold
-            - Possible port_scan_fast/slow alerts (many distinct ports)
-            - System should not crash or lose events under load
-
-        Args:
-            attacker_ip: Source IP (default: 10.0.0.102)
-            num_events: Number of noise events to generate
-        """
         ip = attacker_ip or self._attacker_ips[2]
         logger.info("  [Step 3] Executing attack: Noise injection from %s (%d events)", ip, num_events)
 
@@ -354,7 +189,7 @@ class AttackSimulator:
                 data_preview="",
             )
 
-            # Host: occasional random process noise (Section 5.3)
+            # Host: occasional random process noise
             if self.rng.random() < 0.2:
                 user = f"user{self.rng.randint(1, 1000)}"
                 self.host_sensor.record_process_exec(ip, user, "noise_proc")
@@ -364,35 +199,13 @@ class AttackSimulator:
         logger.info("  [Step 3] Noise injection complete: %d network + ~%d host events",
                      num_events, int(num_events * 0.2))
 
-    # ─── Scenario 4: Replay Attack (Section 8) ──────────────────────────
+    # Scenario 4: Replay Attack
 
     def scenario_replay_attack(self, attacker_ip: str = None, num_replays: int = 5):
-        """
-        Scenario 4: Replay attack.
-
-        Attack description:
-            The adversary replays previously captured benign traffic patterns
-            with slight timing modifications (jitter). The replayed flows
-            have identical content (same ports, same payload sizes, same
-            data previews) but arrive at slightly different times.
-
-        Observable signals:
-            - Network: Near-identical flow signatures appearing multiple times
-            - Network: Same (dst_port, protocol, bytes, content) repeated >=3 times
-            - Timing variations between 10ms and 100ms (jitter)
-
-        Expected IDS response:
-            - replay_attack alert when >=3 identical flow signatures in 60s
-            - Severity based on number of replayed patterns
-
-        Args:
-            attacker_ip: Source IP (default: 10.0.0.100)
-            num_replays: Number of times to replay each captured pattern
-        """
         ip = attacker_ip or self._attacker_ips[0]
         logger.info("  [Step 3] Executing attack: Replay attack from %s (%d replays)", ip, num_replays)
 
-        # Define "captured" benign flow patterns to replay
+        # Define captured benign flow patterns to replay
         captured_flows = [
             {"dst_port": 80,   "data_preview": "GET /api/data HTTP/1.1",  "bytes_received": 256},
             {"dst_port": 443,  "data_preview": "POST /login HTTP/1.1",    "bytes_received": 512},
@@ -401,7 +214,7 @@ class AttackSimulator:
 
         for replay_idx in range(num_replays):
             for flow in captured_flows:
-                # Add slight timing jitter (as described in Section 8)
+                # Add slight timing jitter
                 jitter = self.rng.uniform(0.01, 0.1)
                 time.sleep(jitter)
 
@@ -414,39 +227,9 @@ class AttackSimulator:
         logger.info("  [Step 3] Replay attack complete: %d patterns x %d replays = %d flows",
                      len(captured_flows), num_replays, len(captured_flows) * num_replays)
 
-    # ─── Scenario 5: Sensor Failure Simulation (Section 8) ───────────────
+    # Scenario 5: Sensor Failure Simulation
 
-    def scenario_sensor_failure(self, disable_sensor: str = "network",
-                                 attacker_ip: str = None,
-                                 disabled_duration: float = 3.0):
-        """
-        Scenario 5: Sensor failure simulation.
-
-        Attack description:
-            The adversary temporarily disables one sensor (by overwhelming it
-            or exploiting a vulnerability) and then performs an attack while
-            only the remaining sensor is active.
-
-        Observable signals:
-            When network sensor is disabled:
-            - Host: Failed login attempts are still logged
-            - Network: No events (sensor is down)
-            When host sensor is disabled:
-            - Network: Connection attempts are still captured
-            - Host: No events (sensor is down)
-
-        Expected IDS response:
-            - Alerts generated from the remaining active sensor only
-            - Severity capped at High (single source during failure)
-            - NO Critical alerts (requires 2 sources, but one is disabled)
-            - System remains functional throughout the failure period
-            - Sensor recovers after the failure duration
-
-        Args:
-            disable_sensor: Which sensor to disable ("network" or "host")
-            attacker_ip: Source IP (default: 10.0.0.100)
-            disabled_duration: How long the sensor is disabled (seconds)
-        """
+    def scenario_sensor_failure(self, disable_sensor: str = "network", attacker_ip: str = None, disabled_duration: float = 3.0):
         ip = attacker_ip or self._attacker_ips[0]
         logger.info("  [Step 3] Executing attack: Sensor failure (%s disabled for %.1fs)",
                      disable_sensor, disabled_duration)
@@ -459,8 +242,7 @@ class AttackSimulator:
             self.host_sensor.disable()
 
         # Phase 2: Perform attack with one sensor down
-        logger.info("    Phase 2: Attacking with only %s sensor active",
-                     "host" if disable_sensor == "network" else "network")
+        logger.info("    Phase 2: Attacking with only %s sensor active", "host" if disable_sensor == "network" else "network")
 
         for i in range(8):
             if disable_sensor == "network":
@@ -489,30 +271,9 @@ class AttackSimulator:
         time.sleep(0.5)
         logger.info("  [Step 3] Sensor failure scenario complete")
 
-    # ─── Combined Multi-Source Attack (demonstrates Critical alerting) ───
+    # Combined Multi-Source Attack (demonstrates Critical alerting)
 
     def scenario_multi_source_attack(self, attacker_ip: str = None):
-        """
-        Combined multi-source attack scenario.
-
-        This demonstrates multi-step attack progression visible to both
-        sensors, enabling the IDS to correlate evidence from independent
-        sources and raise Critical-severity alerts.
-
-        Attack phases:
-            Phase 1: Port scan (network sensor detects probing)
-            Phase 2: Brute-force SSH login (both sensors see SSH + failed logins)
-            Phase 3: Successful login + privilege escalation (host sensor)
-
-        Expected IDS response:
-            - port_scan_fast alert (Phase 1)
-            - brute_force_login alert (Phase 2, multi-source)
-            - login_after_scan alert (Phase 1+3 correlation, multi-source → Critical)
-            - privilege_escalation alert (Phase 2+3 correlation, multi-source → Critical)
-
-        Args:
-            attacker_ip: Source IP (default: 10.0.0.100)
-        """
         ip = attacker_ip or self._attacker_ips[0]
         logger.info("  [Step 3] Executing attack: Multi-source attack from %s", ip)
 
@@ -532,7 +293,7 @@ class AttackSimulator:
         for i in range(8):
             self._inject_network_event(
                 ip=ip, dst_port=22, protocol="TCP",
-                bytes_received=150,
+                bytes_received=self.rng.randint(50, 200),  # randomise to avoid false replay alert
                 data_preview="SSH-2.0-OpenSSH_8.9",
             )
             self.host_sensor.record_login_attempt(ip, "root", success=False)

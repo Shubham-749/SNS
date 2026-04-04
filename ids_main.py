@@ -1,17 +1,3 @@
-"""
-Main Orchestrator for the Multi-Source IDS.
-
-Implements the structured experiment workflow from Section 5.4:
-  Step 1: Start all IDS components
-  Step 2: Generate benign traffic to establish a baseline
-  Step 3: Execute a specific attack scenario
-  Step 4: Observe alerts and system behavior
-  Step 5: Record metrics and analyze results
-
-Each experiment runs isolated — one scenario per experiment.
-Components communicate through shared thread-safe queues.
-"""
-
 import argparse
 import logging
 import signal
@@ -27,8 +13,7 @@ from alert_manager import AlertManager
 from attack_simulator import AttackSimulator
 from metrics import MetricsCollector
 
-# ─── Logging Setup ───────────────────────────────────────────────────────────
-
+# Logging Setup 
 logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL),
     format=config.LOG_FORMAT,
@@ -37,21 +22,10 @@ logging.basicConfig(
 logger = logging.getLogger("IDS-Main")
 
 
-class IDSOrchestrator:
-    """
-    Main orchestrator that brings all IDS components together and
-    runs experiments following the structured 5-step workflow.
-
-    Each experiment follows (Section 5.4):
-      Step 1: Start all IDS components
-      Step 2: Generate benign traffic to establish a baseline
-      Step 3: Execute a specific attack scenario
-      Step 4: Observe alerts and system behavior
-      Step 5: Record metrics and analyze results
-    """
-
+class IDSmanager:
+    
     def __init__(self):
-        # Shared queues (inter-component communication)
+        # Shared queues
         self.event_queue = Queue()
         self.alert_queue = Queue()
 
@@ -65,10 +39,8 @@ class IDSOrchestrator:
 
         self._running = False
 
-    # ─── Component Lifecycle ─────────────────────────────────────────────
-
+    # Component Lifecycle 
     def _start_components(self):
-        """Step 1: Start all IDS components."""
         logger.info("  [Step 1] Starting all IDS components...")
         self._running = True
         self.network_sensor.start()
@@ -76,11 +48,9 @@ class IDSOrchestrator:
         self.correlation_engine.start()
         self.alert_manager.start()
         time.sleep(0.3)  # Allow components to initialize
-        logger.info("  [Step 1] All components started: NetworkSensor, HostSensor, "
-                     "CorrelationEngine, AlertManager")
+        logger.info("  [Step 1] All components started: NetworkSensor, HostSensor, CorrelationEngine, AlertManager")
 
     def _stop_components(self):
-        """Gracefully stop all components."""
         logger.info("  Shutting down all IDS components...")
         self._running = False
         self.alert_manager.stop()
@@ -90,7 +60,6 @@ class IDSOrchestrator:
         logger.info("  All components stopped")
 
     def _wait_for_processing(self, timeout: float = 3.0):
-        """Wait for all queued events and alerts to be processed."""
         start = time.time()
         while time.time() - start < timeout:
             if self.event_queue.empty() and self.alert_queue.empty():
@@ -100,22 +69,51 @@ class IDSOrchestrator:
         time.sleep(0.5)  # Final buffer for rule evaluation
 
     def _observe_alerts(self):
-        """Step 4: Observe alerts and system behavior."""
         logger.info("  [Step 4] Observing alerts and system behavior...")
         self._wait_for_processing(timeout=3.0)
         self.alert_manager.print_summary()
 
-    def _record_metrics(self):
-        """Step 5: Record metrics and analyze results."""
+    def _record_metrics(self, scenario_name: str = ""):
         logger.info("  [Step 5] Recording metrics and analyzing results...")
         self.metrics.stop_resource_monitoring()
         self.metrics.set_actual_alerts(self.alert_manager.get_alerts())
+
+        # Per-scenario ground truth so Precision/Recall/F1 are meaningful
+        ground_truth_map = {
+            "brute_force": [
+                {"rule_name": "brute_force_login",    "source_ip": "10.0.0.100", "should_fire": True},
+            ],
+            "port_scan": [
+                {"rule_name": "port_scan_fast",       "source_ip": "10.0.0.101", "should_fire": True},
+                {"rule_name": "port_scan_slow",       "source_ip": "10.0.0.101", "should_fire": True},
+            ],
+            "noise_injection": [
+                {"rule_name": "noise_injection",      "source_ip": "10.0.0.102", "should_fire": True},
+                {"rule_name": "port_scan_fast",       "source_ip": "10.0.0.102", "should_fire": True},
+            ],
+            "replay_attack": [
+                {"rule_name": "replay_attack",        "source_ip": "10.0.0.100", "should_fire": True},
+            ],
+            "sensor_failure": [
+                {"rule_name": "brute_force_login",    "source_ip": "10.0.0.100", "should_fire": True},
+            ],
+            "multi_source": [
+                {"rule_name": "port_scan_fast",       "source_ip": "10.0.0.100", "should_fire": True},
+                {"rule_name": "brute_force_login",    "source_ip": "10.0.0.100", "should_fire": True},
+                {"rule_name": "login_after_scan",     "source_ip": "10.0.0.100", "should_fire": True},
+                {"rule_name": "privilege_escalation", "source_ip": "10.0.0.100", "should_fire": True},
+            ],
+            "benign": [],
+        }
+        gt = ground_truth_map.get(scenario_name, [])
+        if gt:
+            self.metrics.set_ground_truth(gt)
+
         metrics = self.metrics.compute_metrics()
         self.metrics.print_report(metrics)
         return metrics
 
     def _reset_state(self):
-        """Reset all component state for a new experiment."""
         self.correlation_engine.reset()
         self.alert_manager.reset()
         self.metrics.reset()
@@ -131,25 +129,8 @@ class IDSOrchestrator:
             except Exception:
                 break
 
-    # ─── Experiment Runner ───────────────────────────────────────────────
-
+    # Experiment Runner
     def run_experiment(self, scenario_name: str):
-        """
-        Run a single experiment following the 5-step workflow (Section 5.4).
-
-        IMPORTANT (Section 5.4): Each experiment follows a structured workflow.
-        Avoid mixing multiple attack scenarios in a single experiment.
-
-        Steps:
-          1. Start all IDS components
-          2. Generate benign traffic to establish a baseline
-          3. Execute a specific attack scenario
-          4. Observe alerts and system behavior
-          5. Record metrics and analyze results
-
-        Args:
-            scenario_name: Name of the scenario to execute in Step 3
-        """
         # Map scenario names to attack functions
         attack_functions = {
             "brute_force":    ("Brute-Force Login Attempts",  self.attack_simulator.scenario_brute_force),
@@ -177,24 +158,24 @@ class IDSOrchestrator:
         self.metrics.start_resource_monitoring()
 
         try:
-            # ── Step 1: Start all IDS components ─────────────────────────
+            # Step 1: Start all IDS components
             self._start_components()
 
-            # ── Step 2: Generate benign traffic to establish a baseline ──
+            # Step 2: Generate benign traffic to establish a baseline
             self.attack_simulator.generate_benign_baseline(duration=2.0, rate=5.0)
             time.sleep(0.5)
 
-            # ── Step 3: Execute the specific attack scenario ─────────────
+            # Step 3: Execute the specific attack scenario
             if attack_fn is not None:
                 attack_fn()
             else:
                 logger.info("  [Step 3] No attack — benign baseline only")
 
-            # ── Step 4: Observe alerts and system behavior ───────────────
+            # Step 4: Observe alerts and system behavior 
             self._observe_alerts()
 
-            # ── Step 5: Record metrics and analyze results ───────────────
-            self._record_metrics()
+            # Step 5: Record metrics and analyze results 
+            self._record_metrics(scenario_name=scenario_name)
 
         finally:
             self._stop_components()
@@ -202,19 +183,6 @@ class IDSOrchestrator:
         print("=" * 70 + "\n")
 
     def run_all_experiments(self):
-        """
-        Run all 5 required attack scenarios as separate experiments.
-
-        Per Section 5.4: "Avoid mixing multiple attack scenarios in a
-        single experiment unless explicitly required."
-
-        Each scenario runs as an isolated experiment with its own:
-        - Fresh component startup
-        - Benign baseline
-        - Single attack execution
-        - Alert observation
-        - Metrics recording
-        """
         scenarios = [
             "benign",
             "brute_force",
@@ -245,28 +213,7 @@ class IDSOrchestrator:
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Multi-Source Intrusion Detection System (IDS)",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Experiment workflow (Section 5.4):
-  Step 1: Start all IDS components
-  Step 2: Generate benign traffic to establish a baseline
-  Step 3: Execute a specific attack scenario
-  Step 4: Observe alerts and system behavior
-  Step 5: Record metrics and analyze results
-
-Attack scenarios (Section 8):
-  brute_force     - Rapid failed SSH login attempts
-  port_scan       - Fast/slow port scanning
-  noise_injection - High-volume low-information event flood
-  replay_attack   - Replayed traffic patterns with jitter
-  sensor_failure  - Attack during sensor outage
-  multi_source    - Multi-step attack (scan → brute-force → escalation)
-  benign          - Benign traffic only (no attack)
-  all             - Run all scenarios as separate experiments
-        """,
-    )
+    parser = argparse.ArgumentParser()
     parser.add_argument(
         "scenario",
         nargs="?",
@@ -275,11 +222,10 @@ Attack scenarios (Section 8):
             "benign", "brute_force", "port_scan", "noise_injection",
             "replay_attack", "sensor_failure", "multi_source", "all",
         ],
-        help="Attack scenario to run (default: all)",
     )
     args = parser.parse_args()
 
-    ids = IDSOrchestrator()
+    ids = IDSmanager()
 
     # Signal handler for graceful shutdown
     def signal_handler(sig, frame):

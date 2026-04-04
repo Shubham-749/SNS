@@ -1,16 +1,8 @@
-"""
-Statistical Anomaly Detection Module for the Multi-Source IDS.
-
-Implements z-score based anomaly detection using rolling statistics.
-Monitors features like failed login frequency, distinct ports accessed,
-and request rates per IP.
-"""
-
 import logging
 import math
 import threading
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime
 
 import config
 import event_schema
@@ -19,11 +11,6 @@ logger = logging.getLogger("AnomalyDetector")
 
 
 class FeatureTracker:
-    """
-    Tracks rolling statistics (mean, std) for a single feature
-    over a window of recent observations.
-    """
-
     def __init__(self, window_size: int = config.ANOMALY_ROLLING_WINDOW):
         self.window_size = window_size
         self.values = []
@@ -31,7 +18,6 @@ class FeatureTracker:
         self._sum_sq = 0.0
 
     def add(self, value: float):
-        """Add a new observation."""
         self.values.append(value)
         self._sum += value
         self._sum_sq += value * value
@@ -60,21 +46,11 @@ class FeatureTracker:
         return math.sqrt(max(0, variance))
 
     def z_score(self, value: float) -> float:
-        """
-        Compute the z-score for a given value.
-        z = (f - μ) / (σ + ε), where ε prevents division by zero
-        """
         epsilon = 1e-6
         return (value - self.mean) / (self.std + epsilon)
 
 
 class AnomalyDetector:
-    """
-    Anomaly detection module using z-score based statistical deviation.
-
-    Tracks per-IP features and flags anomalies when z-scores exceed
-    a configurable threshold.
-    """
 
     def __init__(self, z_threshold: float = config.ANOMALY_Z_THRESHOLD):
         self.z_threshold = z_threshold
@@ -89,15 +65,6 @@ class AnomalyDetector:
         self._event_history = defaultdict(lambda: defaultdict(list))
 
     def process_event(self, event: dict) -> list:
-        """
-        Process an event and return any anomaly alerts detected.
-
-        Args:
-            event: A validated event dictionary
-
-        Returns:
-            List of anomaly detection results (may be empty)
-        """
         anomalies = []
         ip = event_schema.get_event_ip(event)
         ts = event_schema.get_event_timestamp(event)
@@ -135,7 +102,6 @@ class AnomalyDetector:
         return anomalies
 
     def _update_counters(self, ip: str, event_type: str, ts: datetime):
-        """Update event counters for feature computation."""
         history = self._event_history[ip]
 
         # Track event type occurrences
@@ -153,14 +119,6 @@ class AnomalyDetector:
             ]
 
     def _compute_features(self, ip: str, ts: datetime) -> dict:
-        """
-        Compute current feature values for an IP.
-
-        Features:
-        - failed_login_rate: Failed logins per minute (last 60s)
-        - port_access_rate: Distinct port accesses per minute (last 60s)
-        - event_rate: Total events per minute (last 60s)
-        """
         features = {}
         history = self._event_history[ip]
         now_ts = ts.timestamp()
@@ -197,7 +155,6 @@ class AnomalyDetector:
         return features
 
     def get_stats(self, ip: str) -> dict:
-        """Get current statistics for an IP (for debugging/metrics)."""
         with self._lock:
             if ip not in self._trackers:
                 return {}
@@ -211,7 +168,6 @@ class AnomalyDetector:
             }
 
     def reset(self):
-        """Reset all tracked statistics."""
         with self._lock:
             self._trackers.clear()
             self._event_history.clear()
